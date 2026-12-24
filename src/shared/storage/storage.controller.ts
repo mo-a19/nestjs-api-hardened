@@ -1,58 +1,39 @@
 import {
   Controller,
-  Post,
   Delete,
   Get,
   Param,
+  ParseUUIDPipe,
+  Post,
   Query,
-  UseGuards,
-  UseInterceptors,
-  UploadedFile,
+  StreamableFile,
   UploadedFiles,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FilesInterceptor } from '@nestjs/platform-express';
 import {
-  ApiTags,
-  ApiOperation,
-  ApiResponse,
   ApiBearerAuth,
-  ApiConsumes,
   ApiBody,
-  ApiQuery,
-  ApiParam,
+  ApiConsumes,
+  ApiOperation,
+  ApiTags,
 } from '@nestjs/swagger';
-import { FileInterceptor, FilesInterceptor } from '@nestjs/platform-express';
-import { JwtAuthGuard } from '@/common/guards/jwt-auth.guard';
-import { RolesGuard } from '@/common/guards/role.guard';
+import { CurrentUser } from '@/common/decorators/current-user.decorator';
+import { PaginationDto } from '@/common/dto/pagination.dto';
 import { StorageService } from './storage.service';
 
-@ApiTags('Storage')
+const MOST_FILES = 5;
+
+@ApiTags('My files')
 @ApiBearerAuth('JWT-auth')
-@Controller({ path: 'storage', version: '1' })
-@UseGuards(JwtAuthGuard, RolesGuard)
+@Controller('files')
 export class StorageController {
-  constructor(private readonly storageService: StorageService) {}
+  constructor(private readonly storage: StorageService) {}
 
-  @Post('upload')
-  @ApiOperation({ summary: 'Upload a single file' })
-  @ApiConsumes('multipart/form-data')
-  @ApiBody({
-    schema: {
-      type: 'object',
-      properties: { file: { type: 'string', format: 'binary' } },
-    },
+  @Post()
+  @ApiOperation({
+    summary: `Upload 1 to ${MOST_FILES} files (JPEG, PNG, WebP, PDF)`,
   })
-  @ApiQuery({ name: 'folder', required: false, type: String })
-  @ApiResponse({ status: 201, description: 'File uploaded successfully' })
-  @UseInterceptors(FileInterceptor('file'))
-  async upload(
-    @UploadedFile() file: Express.Multer.File,
-    @Query('folder') folder?: string,
-  ) {
-    return this.storageService.upload(file, folder);
-  }
-
-  @Post('upload/multiple')
-  @ApiOperation({ summary: 'Upload multiple files' })
   @ApiConsumes('multipart/form-data')
   @ApiBody({
     schema: {
@@ -62,32 +43,42 @@ export class StorageController {
       },
     },
   })
-  @ApiQuery({ name: 'folder', required: false, type: String })
-  @ApiResponse({ status: 201, description: 'Files uploaded successfully' })
-  @UseInterceptors(FilesInterceptor('files', 10))
-  async uploadMultiple(
+  @UseInterceptors(FilesInterceptor('files', MOST_FILES))
+  upload(
+    @CurrentUser('id') me: string,
     @UploadedFiles() files: Express.Multer.File[],
-    @Query('folder') folder?: string,
   ) {
-    return Promise.all(
-      files.map((file) => this.storageService.upload(file, folder)),
-    );
+    return this.storage.upload(me, files);
   }
 
-  @Delete(':key')
-  @ApiOperation({ summary: 'Delete a file by key' })
-  @ApiParam({ name: 'key', type: String })
-  @ApiResponse({ status: 200, description: 'File deleted successfully' })
-  async delete(@Param('key') key: string) {
-    await this.storageService.delete(key);
-    return { message: 'File deleted successfully' };
+  @Get()
+  @ApiOperation({ summary: 'My files, newest first' })
+  list(@CurrentUser('id') me: string, @Query() { page, limit }: PaginationDto) {
+    return this.storage.list(me, page, limit);
   }
 
-  @Get('url/:key')
-  @ApiOperation({ summary: 'Get download URL for a file' })
-  @ApiParam({ name: 'key', type: String })
-  @ApiResponse({ status: 200, description: 'URL retrieved successfully' })
-  async getUrl(@Param('key') key: string) {
-    return { url: await this.storageService.getUrl(key) };
+  @Get(':id/content')
+  @ApiOperation({ summary: 'Download one of my files' })
+  async content(
+    @CurrentUser('id') me: string,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    const { file, stream } = await this.storage.read(me, id);
+    return new StreamableFile(stream, {
+      type: file.mimetype,
+      length: file.size,
+      // Always a download, so a file never runs as a page of this website
+      disposition: `attachment; filename*=UTF-8''${encodeURIComponent(file.name).replace(/['()*]/g, (c) => `%${c.charCodeAt(0).toString(16)}`)}`,
+    });
+  }
+
+  @Delete(':id')
+  @ApiOperation({ summary: 'Delete one of my files' })
+  async remove(
+    @CurrentUser('id') me: string,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
+    await this.storage.remove(me, id);
+    return { success: true };
   }
 }

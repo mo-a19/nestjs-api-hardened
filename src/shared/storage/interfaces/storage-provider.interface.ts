@@ -1,14 +1,11 @@
+import { Readable } from 'stream';
+
 export const STORAGE_PROVIDER = Symbol('IStorageProvider');
 
-export interface UploadResult {
-  key: string;
-  url: string;
-  mimetype: string;
-  size: number;
-}
-
+/** Keeps the bytes. Who may see them is decided in StorageService. */
 export interface IStorageProvider {
-  upload(file: Express.Multer.File, folder?: string): Promise<UploadResult>;
-  delete(key: string): Promise<void>;
-  getUrl(key: string): Promise<string> | string;
+  save(key: string, data: Buffer, mimetype: string): Promise<void>;
+  read(key: string): Promise<Readable>;
+  /** Removing a file that is already gone is fine. */
+  remove(key: string): Promise<void>;
 }

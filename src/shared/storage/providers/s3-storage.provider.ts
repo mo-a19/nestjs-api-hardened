@@ -4,66 +4,55 @@ import {
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
-import {
-  IStorageProvider,
-  UploadResult,
-} from '../interfaces/storage-provider.interface';
-import { ConfigService } from '@nestjs/config';
-import { buildKey } from '../../../common/utils/build-key.util';
-import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { Injectable } from '@nestjs/common';
+import { Readable } from 'stream';
+import { IStorageProvider } from '../interfaces/storage-provider.interface';
 
-@Injectable()
+export interface S3Settings {
+  region?: string;
+  accessKeyId?: string;
+  secretAccessKey?: string;
+  bucket?: string;
+}
+
 export class S3StorageProvider implements IStorageProvider {
-  private readonly client: S3Client;
   private readonly bucket: string;
+  private readonly client: S3Client;
 
-  constructor(config: ConfigService) {
-    this.bucket = config.get<string>('storage.s3.bucket') || '';
+  constructor(settings: S3Settings) {
+    const { region, accessKeyId, secretAccessKey, bucket } = settings;
+    if (!region || !accessKeyId || !secretAccessKey || !bucket) {
+      throw new Error(
+        'STORAGE_PROVIDER is s3, so AWS_REGION, AWS_S3_KEY_ID, AWS_SECRET_S3_KEY and AWS_S3_BUCKET are required',
+      );
+    }
+    this.bucket = bucket;
     this.client = new S3Client({
-      region: config.get<string>('storage.s3.region') || 'us-east-1',
-      credentials: {
-        accessKeyId: config.get<string>('storage.s3.accessKeyId') || '',
-        secretAccessKey: config.get<string>('storage.s3.secretAccessKey') || '',
-      },
+      region,
+      credentials: { accessKeyId, secretAccessKey },
     });
   }
 
-  async upload(
-    file: Express.Multer.File,
-    folder?: string,
-  ): Promise<UploadResult> {
-    const key = buildKey(file.originalname, folder);
+  async save(key: string, data: Buffer, mimetype: string) {
     await this.client.send(
       new PutObjectCommand({
         Bucket: this.bucket,
         Key: key,
-        Body: file.buffer,
-        ContentType: file.mimetype,
+        Body: data,
+        ContentType: mimetype,
       }),
     );
-    return {
-      key,
-      url: await this.getUrl(key),
-      mimetype: file.mimetype,
-      size: file.size,
-    };
   }
 
-  async delete(key: string): Promise<void> {
+  async read(key: string) {
+    const answer = await this.client.send(
+      new GetObjectCommand({ Bucket: this.bucket, Key: key }),
+    );
+    return answer.Body as Readable;
+  }
+
+  async remove(key: string) {
     await this.client.send(
       new DeleteObjectCommand({ Bucket: this.bucket, Key: key }),
-    );
-  }
-
-  async getUrl(key: string): Promise<string> {
-    return getSignedUrl(
-      this.client,
-      new GetObjectCommand({
-        Bucket: this.bucket,
-        Key: key,
-      }),
-      { expiresIn: 3600 },
     );
   }
 }
