@@ -1,154 +1,88 @@
-# NestJS API Starter
+# NestJS API
 
-A scalable REST API starter built with NestJS, Prisma, PostgreSQL, and JWT authentication. Features clean architecture with repository pattern, role-based access control, file storage via AWS S3, and comprehensive testing.
+An API starting point with accounts, sessions, roles, private file uploads and Swagger documentation.
 
-## Features
+**Stack:** NestJS 11, TypeScript, PostgreSQL, Prisma 7, Passport and JWT, Jest, Supertest.
 
-- **Authentication & Authorization** — JWT-based auth, Passport strategies, RBAC (CUSTOMER, ADMIN, VENDOR), bcrypt password hashing
-- **User Management** — Registration, login, profile management, soft delete, role-based permissions
-- **File Storage** — AWS S3 integration with presigned URLs
-- **Clean Architecture** — Repository pattern with generic CRUD, soft-delete support, custom decorators, guards, exception filters, and response interceptors
-- **API Documentation** — Swagger/OpenAPI with interactive explorer
-- **Testing** — Unit, integration, and E2E tests with coverage reporting
+## What was fixed
 
-## Tech Stack
+This started as an open-source starter with unit tests that used only fake parts. Running it end to end showed these problems. Each fix has a test, unless it says otherwise.
 
-| Layer | Technology |
-|---|---|
-| Framework | NestJS 11 |
-| Language | TypeScript 5 |
-| Database | PostgreSQL 17 + Prisma ORM 7 |
-| Auth | Passport.js + JWT |
-| Storage | AWS S3 |
-| Validation | class-validator & class-transformer |
-| Documentation | Swagger/OpenAPI |
-| Testing | Jest & Supertest |
+| Problem | Now |
+| --- | --- |
+| Old refresh tokens never stopped working. They were hashed with bcrypt, which reads only the first 72 characters, and those are always the same for one user | Every refresh token works once. If a copied one comes back, the session ends |
+| Signing in on a second device signed out the first one | Every device has its own session |
+| After signing out, the access token still worked | It stops at once, also when an admin blocks the person |
+| Any signed-in person could delete any file, or get a link to it | Files belong to one person |
+| Files in local storage could never be opened | There is a download route |
+| The file type was whatever the sender claimed | The content of the file is checked |
+| A file was read into memory completely before its size was checked | The upload stops at the limit |
+| A removed account could still sign in | It cannot |
+| "Ann@example.com" and "ann@example.com" were two accounts | One account |
+| Two people registering the same name together got a server error | One succeeds, and the other gets a clear answer |
+| Going back a page in the user list lost a person and gave a wrong cursor | Forward and back give the same pages |
+| Broken JSON, a huge request or a wrong cursor gave "server error" | 400 or 413 with a reason |
+| Everybody behind one proxy shared one rate limit | `TRUST_PROXY` setting |
+| Names like 李 or Şule were refused | All alphabets work |
+| The README promised user editing, removing and end-to-end tests that did not exist | They exist |
+| The example secret was long enough to be accepted on a real server | The example file is empty (no automatic test) |
 
-## Prerequisites
+## Run it on your computer
 
-- Node.js v18+
-- PostgreSQL v14+
-- npm
-
-## Getting Started
+You need Node.js 22. You do not need Docker or a paid service.
 
 ```bash
-# 1. Clone the repository
-git clone https://github.com/kaungkhantdev/nestjs-api-starter.git
-cd nestjs-api-starter
-
-# 2. Install dependencies
 npm install
-
-# 3. Configure environment
-cp .env.example .env
+cp .env.example .env.local
+npm run db:local
 ```
 
-Edit `.env` with your values:
-
-```env
-DATABASE_URL="postgresql://user:password@localhost:5432/nestjs_starter?schema=public"
-JWT_SECRET="your-secret"
-JWT_EXPIRATION="7d"
-PORT=3000
-NODE_ENV="development"
-```
+`npm run db:local` prints a database address. Put it in `.env.local` as `DATABASE_URL`, set `DATABASE_POOL=1`, and make a `JWT_SECRET` with the command written in that file. Then, in a second window:
 
 ```bash
-# 4. Run migrations
-npm run prisma:migrate:deploy
-
-# 5. Generate Prisma client
-npm run prisma:generate
-
-# 6. Start in development mode
-npm run start:dev
+npm run dev
 ```
 
-## Running with Docker
+Open http://localhost:3000/api for the documentation, where you can try every route.
 
-Build and run with Docker directly:
+To make yourself an admin, first register, then run:
+
 ```bash
-# Build the image
-docker build --build-arg DATABASE_URL="postgresql://placeholder" -t nestjs-api-starter .
-
-# Run the container
-docker run -p 3000:3000 --env-file .env nestjs-api-starter
+npm run make-admin -- you@example.com
 ```
 
-Or use Docker Compose (starts both the API and PostgreSQL):
+For another PostgreSQL, run `npm run db:migrate` once with its address in `.env.local`.
+
+## Routes
+
+All routes start with `/api/v1`.
+
+| Route | Who | What |
+| --- | --- | --- |
+| `POST /auth/register`, `/auth/login` | everybody | Account and access token. The refresh token goes in a safe cookie |
+| `POST /auth/refresh`, `/auth/logout` | everybody | New token, or sign out on this device |
+| `GET /auth/me`, `POST /auth/change-password` | signed in | My account |
+| `POST /files`, `GET /files` | signed in | Upload 1 to 5 files, or list mine |
+| `GET /files/:id/content`, `DELETE /files/:id` | owner | Download or delete |
+| `GET /users`, `/users/cursor`, `/users/:id` | admin | People, with two kinds of paging |
+| `PATCH /users/:id`, `DELETE /users/:id` | admin | Role, block, remove. The last admin always stays |
+| `GET /health` | everybody | Is the database there? |
+
+## Checks
+
 ```bash
-docker compose up --build
+npm test && npm run typecheck && npm run lint && npm run build
 ```
 
-The API will be available at `http://localhost:3000`
-Swagger docs at `http://localhost:3000/api`
+There are 22 end-to-end tests on a real PostgreSQL that runs in memory, and 64 small unit tests. GitHub runs all checks on every push.
 
-## Scripts
+## Limits
 
-| Command | Description |
-|---|---|
-| `npm run start:dev` | Start in watch mode |
-| `npm run start:prod` | Start production build |
-| `npm run build` | Build the project |
-| `npm run test` | Run unit tests |
-| `npm run test:e2e` | Run E2E tests |
-| `npm run test:cov` | Generate coverage report |
-| `npm run lint` | Lint and auto-fix |
-| `npm run format` | Format with Prettier |
-| `npm run prisma:migrate:dev` | Create a new migration |
-| `npm run prisma:studio` | Open Prisma Studio |
-
-## API Endpoints
-
-### Authentication
-- `POST /auth/register` — Register a new user
-- `POST /auth/login` — Login and receive JWT token
-
-### Users
-- `GET /users` — List all users (Admin only)
-- `GET /users/:id` — Get user by ID
-- `PUT /users/:id` — Update user
-- `DELETE /users/:id` — Soft delete user
-
-Full documentation available at `/api` when the server is running.
-
-
-## Architecture
-
-### Repository Pattern
-- `BaseRepository` — Generic CRUD operations
-- `ReadRepository` — Read-only operations
-- `WriteRepository` — Create, update, delete
-- `SoftDeletableRepository` — Soft delete support
-
-### Auth Flow
-1. User registers or logs in
-2. Server validates credentials and issues a JWT
-3. Client sends JWT in the `Authorization` header
-4. `JwtAuthGuard` validates the token on protected routes
-5. `RoleGuard` enforces role-based permissions
-
-### Custom Decorators
-- `@Public()` — Bypass JWT guard
-- `@Roles(UserRole.ADMIN)` — Restrict by role
-- `@CurrentUser()` — Inject current user from request
-
-## Security
-
-- bcrypt password hashing
-- JWT authentication
-- Role-based access control (RBAC)
-- Input validation and payload whitelisting
-- SQL injection protection via Prisma
-- Global exception handling
-- Rate limiting via `@nestjs/throttler`
+- Saving files on Amazon S3 was not tested with a real account.
+- The app sends no emails, so there is no email confirmation and no password reset.
+- The rate limit is kept in memory. With more than one server, use a shared store such as Redis.
+- Files are not checked for viruses.
 
 ## License
 
-[MIT](LICENSE)
-
-## Author
-
-**Kaung Khant Zaw**
-[github.com/kaungkhantdev](https://github.com/kaungkhantdev)
+MIT, see [LICENSE](LICENSE). Based on [nestjs-api-starter](https://github.com/kaungkhantdev/nestjs-api-starter).
