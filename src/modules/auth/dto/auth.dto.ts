@@ -1,143 +1,109 @@
+import { ApiProperty } from '@nestjs/swagger';
+import { Transform } from 'class-transformer';
 import {
   IsEmail,
   IsString,
-  MinLength,
-  IsNotEmpty,
   Matches,
   MaxLength,
+  MinLength,
+  registerDecorator,
 } from 'class-validator';
-import { ApiProperty } from '@nestjs/swagger';
+import { UserResponseDto } from '../../users/dto/users.response.dto';
+
+const clean = ({ value }: { value: unknown }) =>
+  typeof value === 'string' ? value.trim() : value;
+const cleanLower = ({ value }: { value: unknown }) =>
+  typeof value === 'string' ? value.trim().toLowerCase() : value;
+
+/** bcrypt ignores everything after 72 bytes, so a longer password is refused. */
+function IsStrongPassword() {
+  return (target: object, propertyName: string) => {
+    MinLength(8)(target, propertyName);
+    registerDecorator({
+      name: 'isStrongPassword',
+      target: target.constructor,
+      propertyName,
+      validator: {
+        validate: (value: unknown) =>
+          typeof value === 'string' &&
+          Buffer.byteLength(value) <= 72 &&
+          [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].every((r) => r.test(value)),
+        defaultMessage: () =>
+          `${propertyName} needs a small letter, a capital letter, a number and a symbol, and at most 72 characters`,
+      },
+    });
+    IsString()(target, propertyName);
+  };
+}
 
 export class LoginDto {
-  @ApiProperty({
-    description: 'Username for authentication',
-    example: 'johndoe',
-  })
+  @ApiProperty({ example: 'ann', description: 'Username or email' })
+  @Transform(cleanLower)
   @IsString()
-  @IsNotEmpty()
+  @MaxLength(254)
   username: string;
 
-  @ApiProperty({
-    description: 'User password',
-    example: 'Password123!',
-    minLength: 6,
-  })
+  @ApiProperty({ example: 'Correct-horse-1' })
   @IsString()
-  @IsNotEmpty()
+  @MaxLength(200)
   password: string;
 }
 
 export class RegisterDto {
-  @ApiProperty({
-    description: 'User email address',
-    example: 'john.doe@example.com',
-  })
+  @ApiProperty({ example: 'ann@example.com' })
+  @Transform(cleanLower)
   @IsEmail()
-  @IsNotEmpty()
+  @MaxLength(254)
   email: string;
 
-  @ApiProperty({
-    description: 'User password',
-    example: 'Password123!',
-    minLength: 6,
-  })
-  @IsString()
-  @IsNotEmpty()
-  @MinLength(8)
-  @MaxLength(128)
-  @Matches(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&._\-#])/, {
-    message:
-      'password must contain at least one uppercase letter, one lowercase letter, one number, and one special character (@$!%*?&._-#)',
-  })
+  @ApiProperty({ example: 'Correct-horse-1' })
+  @IsStrongPassword()
   password: string;
 
-  @ApiProperty({
-    description: 'Username for the account',
-    example: 'johndoe',
-  })
+  @ApiProperty({ example: 'ann' })
+  @Transform(cleanLower)
   @IsString()
-  @IsNotEmpty()
-  @Matches(/^[a-zA-Z0-9_-]+$/, {
+  @Matches(/^[a-z0-9_-]{3,30}$/, {
     message:
-      'username can only contain letters, numbers, underscores and hyphens',
+      'username must be 3 to 30 letters, numbers, underscores or hyphens',
   })
   username: string;
 
-  @ApiProperty({
-    description: 'User first name',
-    example: 'John',
-    minLength: 2,
-  })
+  // Names from every alphabet: 李, Zoë, O'Neil
+  @ApiProperty({ example: 'Ann' })
+  @Transform(clean)
   @IsString()
-  @MinLength(2)
-  @IsNotEmpty()
-  @Matches(/^[a-zA-ZÀ-ÿ\s'-]+$/, {
-    message:
-      'firstName can only contain letters, spaces, hyphens and apostrophes',
+  @Matches(/^[\p{L}\p{M}][\p{L}\p{M}\s.'’-]{0,79}$/u, {
+    message: 'firstName can only contain letters, spaces and hyphens',
   })
   firstName: string;
 
-  @ApiProperty({
-    description: 'User last name',
-    example: 'Doe',
-    minLength: 2,
-  })
+  @ApiProperty({ example: 'Lee' })
+  @Transform(clean)
   @IsString()
-  @MinLength(2)
-  @IsNotEmpty()
-  @Matches(/^[a-zA-ZÀ-ÿ\s'-]+$/, {
-    message:
-      'lastName can only contain letters, spaces, hyphens and apostrophes',
+  @Matches(/^[\p{L}\p{M}][\p{L}\p{M}\s.'’-]{0,79}$/u, {
+    message: 'lastName can only contain letters, spaces and hyphens',
   })
   lastName: string;
 }
 
-export class UserDataDto {
-  @ApiProperty({ description: 'User unique identifier', example: 'uuid-123' })
-  id: string;
+export class ChangePasswordDto {
+  @ApiProperty()
+  @IsString()
+  @MaxLength(200)
+  currentPassword: string;
 
-  @ApiProperty({ description: 'User email', example: 'john.doe@example.com' })
-  email: string;
-
-  @ApiProperty({ description: 'Username', example: 'johndoe' })
-  username: string;
-
-  @ApiProperty({ description: 'User first name', example: 'John' })
-  firstName: string;
-
-  @ApiProperty({ description: 'User last name', example: 'Doe' })
-  lastName: string;
-
-  @ApiProperty({ description: 'User role', example: 'USER' })
-  role: string;
-}
-
-export class AuthResponseDto {
-  @ApiProperty({
-    description: 'JWT access token',
-    example: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...',
-  })
-  accessToken: string;
-
-  @ApiProperty({
-    description: 'User information',
-    type: UserDataDto,
-  })
-  user: UserDataDto;
+  @ApiProperty()
+  @IsStrongPassword()
+  newPassword: string;
 }
 
 export class RefreshResponseDto {
-  @ApiProperty({
-    description: 'New JWT access token',
-    example: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...',
-  })
+  @ApiProperty()
   accessToken: string;
 }
 
-export class LogoutResponseDto {
-  @ApiProperty({
-    description: 'Logout success status',
-    example: true,
-  })
-  success: boolean;
+export class AuthResponseDto extends RefreshResponseDto {
+  @ApiProperty({ type: UserResponseDto })
+  user: UserResponseDto;
 }

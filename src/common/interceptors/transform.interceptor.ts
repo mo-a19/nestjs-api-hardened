@@ -3,6 +3,7 @@ import {
   ExecutionContext,
   Injectable,
   NestInterceptor,
+  StreamableFile,
 } from '@nestjs/common';
 import { Request, Response } from 'express';
 import { Observable } from 'rxjs';
@@ -13,7 +14,7 @@ import {
   PaginationResult,
   ResponseMeta,
 } from '../interfaces/response.interface';
-import { randomUUID } from 'crypto';
+import { resolveRequestId } from '../utils/request-id.util';
 
 @Injectable()
 export class TransformInterceptor<T> implements NestInterceptor<
@@ -26,9 +27,14 @@ export class TransformInterceptor<T> implements NestInterceptor<
   ): Observable<ApiResponse<T>> {
     const request = context.switchToHttp().getRequest<Request>();
     const response = context.switchToHttp().getResponse<Response>();
-    return next
-      .handle()
-      .pipe(map((data) => this.buildResponse(data, request, response)));
+    return next.handle().pipe(
+      map((data) =>
+        // A download is sent as it is
+        data instanceof StreamableFile
+          ? (data as unknown as ApiResponse<T>)
+          : this.buildResponse(data, request, response),
+      ),
+    );
   }
 
   private buildResponse<T>(
@@ -40,7 +46,9 @@ export class TransformInterceptor<T> implements NestInterceptor<
       statusCode: response.statusCode,
       timestamp: new Date().toISOString(),
       path: request.url,
-      requestId: (request.headers['x-request-id'] as string) || randomUUID(),
+      requestId: resolveRequestId(
+        request.headers['x-request-id'] as string | undefined,
+      ),
     };
 
     // Cursor-based pagination

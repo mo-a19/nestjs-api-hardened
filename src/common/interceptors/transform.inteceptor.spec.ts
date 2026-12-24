@@ -14,7 +14,7 @@ describe('TransformInterceptor', () => {
       switchToHttp: () => ({
         getRequest: () => ({
           url: '/test-path',
-          headers: { 'x-request-id': 'test-request-id' },
+          headers: { 'x-request-id': '0b8e4a52-6c1d-4f0e-9a37-2d5c8f1b7e64' },
         }),
         getResponse: () => ({
           statusCode: 200,
@@ -49,7 +49,7 @@ describe('TransformInterceptor', () => {
             meta: expect.objectContaining({
               statusCode: 200,
               path: '/test-path',
-              requestId: 'test-request-id',
+              requestId: '0b8e4a52-6c1d-4f0e-9a37-2d5c8f1b7e64',
             }),
           }),
         );

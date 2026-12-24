@@ -1,206 +1,144 @@
 import {
-  Controller,
-  Post,
   Body,
-  Res,
-  Req,
+  Controller,
   Get,
+  HttpCode,
+  Post,
+  Req,
+  Res,
   UnauthorizedException,
 } from '@nestjs/common';
 import {
-  ApiTags,
-  ApiOperation,
-  ApiResponse,
-  ApiBadRequestResponse,
-  ApiConflictResponse,
-  ApiUnauthorizedResponse,
   ApiBearerAuth,
+  ApiConflictResponse,
+  ApiOperation,
+  ApiTags,
+  ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
-import { Request, Response } from 'express';
-import { AuthService } from './auth.service';
-import {
-  LoginDto,
-  RegisterDto,
-  AuthResponseDto,
-  RefreshResponseDto,
-  LogoutResponseDto,
-} from './dto/auth.dto';
-import { Public } from '../../common/decorators/public.decorator';
-import {
-  COOKIE_PATHS,
-  REFRESH_COOKIE,
-  REFRESH_TOKEN_MAX_AGE_MS,
-} from '../../common/constants/routes.constant';
-import { CurrentUser } from '../../common/decorators/current-user.decorator';
-import { User } from 'generated/prisma/client';
 import { Throttle } from '@nestjs/throttler';
-import { plainToInstance } from 'class-transformer';
-import { UserResponseDto } from '../users/dto/users.response.dto';
+import { CookieOptions, Request, Response } from 'express';
+import {
+  REFRESH_COOKIE,
+  REFRESH_COOKIE_PATH,
+} from '@/common/constants/routes.constant';
+import { CurrentUser } from '@/common/decorators/current-user.decorator';
+import { Public } from '@/common/decorators/public.decorator';
+import {
+  toUserResponse,
+  UserResponseDto,
+} from '../users/dto/users.response.dto';
+import { UsersService } from '../users/users.service';
+import { AuthService, Tokens } from './auth.service';
+import {
+  AuthResponseDto,
+  ChangePasswordDto,
+  LoginDto,
+  RefreshResponseDto,
+  RegisterDto,
+} from './dto/auth.dto';
+import { SignedInUser } from './interfaces/jwt-payload.interface';
 
-@ApiTags('Authentication')
+const FEW_TRIES = { default: { ttl: 60_000, limit: 5 } };
+
+const cookieOptions = (): CookieOptions => ({
+  httpOnly: true,
+  secure: process.env.NODE_ENV === 'production',
+  sameSite: 'strict',
+  path: REFRESH_COOKIE_PATH,
+});
+
+@ApiTags('Auth')
 @Controller('auth')
 export class AuthController {
-  constructor(private readonly authService: AuthService) {}
+  constructor(
+    private readonly auth: AuthService,
+    private readonly users: UsersService,
+  ) {}
 
   @Public()
-  @Throttle({ default: { ttl: 60000, limit: 5 } })
+  @Throttle(FEW_TRIES)
   @Post('register')
-  @ApiOperation({
-    summary: 'Register a new user',
-    description: 'Creates a new user account with the provided credentials',
-  })
-  @ApiResponse({
-    status: 201,
-    description: 'User successfully registered',
-    type: AuthResponseDto,
-  })
-  @ApiBadRequestResponse({
-    description: 'Invalid input data',
-  })
-  @ApiConflictResponse({
-    description: 'User with this email or username already exists',
-  })
+  @ApiOperation({ summary: 'Make an account and sign in' })
+  @ApiConflictResponse({ description: 'The email or username is taken' })
   async register(
-    @Body() registerDto: RegisterDto,
+    @Body() dto: RegisterDto,
     @Res({ passthrough: true }) res: Response,
   ): Promise<AuthResponseDto> {
-    const { user, accessToken, refreshToken } =
-      await this.authService.register(registerDto);
-
-    // Set refreshToken as httpOnly cookie
-    res.cookie(REFRESH_COOKIE, refreshToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'strict',
-      path: COOKIE_PATHS.authRefresh,
-      maxAge: REFRESH_TOKEN_MAX_AGE_MS,
-    });
-
-    return {
-      user,
-      accessToken,
-    };
+    const { user, ...tokens } = await this.auth.register(dto);
+    return { user: toUserResponse(user), ...this.send(res, tokens) };
   }
 
   @Public()
-  @Throttle({ default: { ttl: 60000, limit: 5 } })
+  @Throttle(FEW_TRIES)
+  @HttpCode(200)
   @Post('login')
-  @ApiOperation({
-    summary: 'User login',
-    description: 'Authenticates a user and returns a JWT access token',
-  })
-  @ApiResponse({
-    status: 200,
-    description: 'User successfully authenticated',
-    type: AuthResponseDto,
-  })
-  @ApiBadRequestResponse({
-    description: 'Invalid input data',
-  })
-  @ApiUnauthorizedResponse({
-    description: 'Invalid credentials',
-  })
+  @ApiOperation({ summary: 'Sign in with a username or an email' })
+  @ApiUnauthorizedResponse({ description: 'Wrong username or password' })
   async login(
-    @Body() loginDto: LoginDto,
+    @Body() dto: LoginDto,
     @Res({ passthrough: true }) res: Response,
   ): Promise<AuthResponseDto> {
-    const { user, accessToken, refreshToken } =
-      await this.authService.login(loginDto);
-
-    // Set refreshToken as httpOnly cookie
-    res.cookie(REFRESH_COOKIE, refreshToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      path: COOKIE_PATHS.authRefresh,
-      maxAge: REFRESH_TOKEN_MAX_AGE_MS,
-    });
-
-    return {
-      user,
-      accessToken,
-    };
+    const { user, ...tokens } = await this.auth.login(dto);
+    return { user: toUserResponse(user), ...this.send(res, tokens) };
   }
 
   @Public()
-  @Throttle({ default: { ttl: 60000, limit: 5 } })
+  @Throttle({ default: { ttl: 60_000, limit: 20 } })
+  @HttpCode(200)
   @Post('refresh')
-  @ApiOperation({
-    summary: 'Refresh access token',
-    description:
-      'Generates a new access token using the refresh token from httpOnly cookie',
-  })
-  @ApiResponse({
-    status: 200,
-    description: 'New access token generated',
-    type: RefreshResponseDto,
-  })
-  @ApiUnauthorizedResponse({
-    description: 'No refresh token or invalid refresh token',
-  })
+  @ApiOperation({ summary: 'New access token. The old refresh token ends.' })
   async refresh(
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
   ): Promise<RefreshResponseDto> {
-    const refreshToken = req.cookies[REFRESH_COOKIE];
-
-    if (!refreshToken) {
-      throw new UnauthorizedException('No refresh token');
-    }
-
-    const { accessToken, refreshToken: newRefreshToken } =
-      await this.authService.refresh(refreshToken);
-
-    // Rotate refresh token
-    res.cookie(REFRESH_COOKIE, newRefreshToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      path: COOKIE_PATHS.authRefresh,
-      maxAge: REFRESH_TOKEN_MAX_AGE_MS,
-    });
-
-    return { accessToken };
+    const token = this.refreshCookie(req);
+    if (!token) throw new UnauthorizedException('Please sign in again');
+    return this.send(res, await this.auth.refresh(token));
   }
 
+  // Public, because people also sign out after the access token has ended
+  @Public()
+  @HttpCode(200)
   @Post('logout')
+  @ApiOperation({ summary: 'Sign out on this device' })
+  async logout(@Req() req: Request, @Res({ passthrough: true }) res: Response) {
+    await this.auth.logout(this.refreshCookie(req));
+    res.clearCookie(REFRESH_COOKIE, cookieOptions());
+    return { success: true };
+  }
+
+  @Throttle(FEW_TRIES)
+  @HttpCode(200)
+  @Post('change-password')
   @ApiBearerAuth('JWT-auth')
-  @ApiOperation({
-    summary: 'Logout user',
-    description: 'Clears the refresh token cookie',
-  })
-  @ApiResponse({
-    status: 200,
-    description: 'Successfully logged out',
-    type: LogoutResponseDto,
-  })
-  async logout(
-    @CurrentUser('id') userId: string,
-    @Res({ passthrough: true }) res: Response,
-  ): Promise<LogoutResponseDto> {
-    await this.authService.logout(userId);
-    res.clearCookie(REFRESH_COOKIE, { path: COOKIE_PATHS.authRefresh });
+  @ApiOperation({ summary: 'New password. Signs out all other devices.' })
+  async changePassword(
+    @CurrentUser() me: SignedInUser,
+    @Body() dto: ChangePasswordDto,
+  ) {
+    await this.auth.changePassword(me, dto);
     return { success: true };
   }
 
   @Get('me')
   @ApiBearerAuth('JWT-auth')
-  @ApiOperation({
-    summary: 'Get current user',
-    description: 'Returns the authenticated user information',
-  })
-  @ApiResponse({
-    status: 200,
-    description: 'Current user information',
-    type: UserResponseDto,
-  })
-  @ApiUnauthorizedResponse({
-    description: 'Unauthorized - Invalid or missing token',
-  })
-  me(@CurrentUser() user: User) {
-    const result = plainToInstance(UserResponseDto, user, {
-      excludeExtraneousValues: true,
+  @ApiOperation({ summary: 'My account' })
+  me(@CurrentUser() me: SignedInUser): Promise<UserResponseDto> {
+    return this.users.getOne(me.id);
+  }
+
+  private refreshCookie(req: Request): string | undefined {
+    const value: unknown = (req.cookies as Record<string, unknown>)?.[
+      REFRESH_COOKIE
+    ];
+    return typeof value === 'string' ? value : undefined;
+  }
+
+  private send(res: Response, tokens: Tokens): RefreshResponseDto {
+    res.cookie(REFRESH_COOKIE, tokens.refreshToken, {
+      ...cookieOptions(),
+      expires: tokens.refreshExpiresAt,
     });
-    return result;
+    return { accessToken: tokens.accessToken };
   }
 }

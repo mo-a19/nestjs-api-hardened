@@ -1,91 +1,41 @@
-import { Exclude, Expose } from 'class-transformer';
 import { ApiProperty } from '@nestjs/swagger';
+import { User } from 'generated/prisma/client';
 import { UserRole } from 'generated/prisma/enums';
 
-@Exclude()
 export class UserResponseDto {
-  @Expose()
-  @ApiProperty({ description: 'User unique identifier', example: 'uuid-456' })
+  @ApiProperty()
   id: string;
 
-  @Expose()
-  @ApiProperty({
-    description: 'User email address',
-    example: 'jane.smith@example.com',
-  })
+  @ApiProperty()
   email: string;
 
-  @Expose()
-  @ApiProperty({ description: 'Username', example: 'janesmith' })
+  @ApiProperty()
   username: string;
 
-  @Expose()
-  @ApiProperty({ description: 'User first name', example: 'Jane' })
+  @ApiProperty()
   firstName: string;
 
-  @Expose()
-  @ApiProperty({ description: 'User last name', example: 'Smith' })
+  @ApiProperty()
   lastName: string;
 
-  @Expose()
-  @ApiProperty({
-    description: 'User role',
-    enum: UserRole,
-    example: UserRole.CUSTOMER,
-  })
+  @ApiProperty({ enum: UserRole })
   role: UserRole;
 
-  @Expose()
-  @ApiProperty({ description: 'User account status', example: true })
+  @ApiProperty()
   isActive: boolean;
 
-  @Expose()
-  @ApiProperty({
-    description: 'Account creation timestamp',
-    example: '2024-01-15T10:30:00Z',
-  })
+  @ApiProperty()
   createdAt: Date;
-
-  @Expose()
-  @ApiProperty({
-    description: 'Account last update timestamp',
-    example: '2024-01-20T14:45:00Z',
-  })
-  updatedAt: Date;
 }
 
-export class PaginatedUsersResponseDto {
-  @ApiProperty({ type: [UserResponseDto] })
-  items: UserResponseDto[];
-
-  @ApiProperty({ example: 1 })
-  page: number;
-
-  @ApiProperty({ example: 10 })
-  limit: number;
-
-  @ApiProperty({ example: 100 })
-  total: number;
-}
-
-export class CursorPaginatedUsersResponseDto {
-  @ApiProperty({ type: [UserResponseDto] })
-  items: UserResponseDto[];
-
-  @ApiProperty({ example: 20 })
-  limit: number;
-
-  @ApiProperty({
-    nullable: true,
-    example: 'eyJpZCI6InVzZXItMTIzIn0=',
-    description: 'Opaque cursor for the next page (null if no more pages)',
-  })
-  nextCursor: string | null;
-
-  @ApiProperty({
-    nullable: true,
-    example: 'eyJpZCI6InVzZXItMTAwIn0=',
-    description: 'Opaque cursor for the previous page (null on first page)',
-  })
-  prevCursor: string | null;
-}
+/** Only these fields ever leave the server. */
+export const toUserResponse = (user: User): UserResponseDto => ({
+  id: user.id,
+  email: user.email,
+  username: user.username,
+  firstName: user.firstName,
+  lastName: user.lastName,
+  role: user.role,
+  isActive: user.isActive,
+  createdAt: user.createdAt,
+});

@@ -62,9 +62,19 @@ export class HttpExceptionFilter implements ExceptionFilter {
 
       return {
         status,
-        code: (res.error as string) || this.getErrorCode(status),
+        code: this.getErrorCode(status),
         message: this.extractMessage(res.message),
         details: Array.isArray(res.message) ? res.message : undefined,
+      };
+    }
+
+    // Errors of the web server itself, such as broken JSON or a huge request
+    const status = (exception as { status?: unknown } | null)?.status;
+    if (typeof status === 'number' && status >= 400 && status < 500) {
+      return {
+        status,
+        code: this.getErrorCode(status),
+        message: status === 413 ? 'The request is too large' : 'Bad request',
       };
     }
 
@@ -96,9 +106,11 @@ export class HttpExceptionFilter implements ExceptionFilter {
       403: 'FORBIDDEN',
       404: 'NOT_FOUND',
       409: 'CONFLICT',
+      413: 'TOO_LARGE',
       422: 'UNPROCESSABLE_ENTITY',
       429: 'TOO_MANY_REQUESTS',
       500: 'INTERNAL_SERVER_ERROR',
+      503: 'SERVICE_UNAVAILABLE',
     };
 
     return codes[status] || 'ERROR';

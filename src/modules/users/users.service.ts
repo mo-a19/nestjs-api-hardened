@@ -1,159 +1,115 @@
-import { Inject, Injectable } from '@nestjs/common';
-import { User } from 'generated/prisma/client';
-import * as bcrypt from 'bcrypt';
-import { plainToInstance } from 'class-transformer';
 import {
-  IUsersRepository,
-  USER_REPOSITORY,
-} from './repositories/users.repository.interface';
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { Prisma } from 'generated/prisma/client';
 import {
-  CursorPaginatedUsersResponseDto,
-  PaginatedUsersResponseDto,
-  UserResponseDto,
-} from './dto/users.response.dto';
-import { encodeCursor, decodeCursor } from '@/common/utils/cursor.util';
+  CursorPaginationResult,
+  PaginationResult,
+} from '@/common/interfaces/response.interface';
+import { decodeCursor, encodeCursor } from '@/common/utils/cursor.util';
+import { PrismaService } from '@/database/prisma.service';
+import { UpdateUserDto } from './dto/update-user.dto';
+import { toUserResponse, UserResponseDto } from './dto/users.response.dto';
 
-type CreateUserInput = Pick<
-  User,
-  'email' | 'username' | 'password' | 'firstName' | 'lastName'
->;
+const existing = { deletedAt: null };
 
 @Injectable()
 export class UsersService {
-  constructor(
-    @Inject(USER_REPOSITORY)
-    private readonly usersRepository: IUsersRepository,
-  ) {}
+  constructor(private readonly prisma: PrismaService) {}
 
-  async getUserByEmail(email: string): Promise<User | null> {
-    return this.usersRepository.findByEmail(email);
+  async getOne(id: string): Promise<UserResponseDto> {
+    const user = await this.prisma.user.findFirst({
+      where: { id, ...existing },
+    });
+    if (!user) throw new NotFoundException('User not found');
+    return toUserResponse(user);
   }
 
-  async getFindById(id: string): Promise<User | null> {
-    return this.usersRepository.findById(id);
-  }
-
-  async getUserByUsername(username: string): Promise<User | null> {
-    return this.usersRepository.findByUsername(username);
-  }
-
-  async createUser(data: CreateUserInput): Promise<User> {
-    // Check if exists
-    const existing =
-      data.email && (await this.usersRepository.findByEmail(data.email));
-    if (existing) {
-      throw new Error('User already exists');
-    }
-
-    const safeData: CreateUserInput = {
-      email: data.email,
-      username: data.username,
-      password: data.password,
-      firstName: data.firstName,
-      lastName: data.lastName,
-    };
-
-    return await this.usersRepository.create(safeData);
-  }
-
-  async getAll(
+  async getPage(
     page: number,
     limit: number,
-  ): Promise<PaginatedUsersResponseDto> {
-    const skip = (page - 1) * limit;
+  ): Promise<PaginationResult<UserResponseDto>> {
     const [users, total] = await Promise.all([
-      this.usersRepository.findAll({ skip, take: limit }),
-      this.usersRepository.count(),
-    ]);
-
-    return {
-      items: plainToInstance(UserResponseDto, users, {
-        excludeExtraneousValues: true,
+      this.prisma.user.findMany({
+        where: existing,
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+        skip: (page - 1) * limit,
+        take: limit,
       }),
-      page,
-      limit,
-      total,
-    };
+      this.prisma.user.count({ where: existing }),
+    ]);
+    return { items: users.map(toUserResponse), page, limit, total };
   }
 
-  /**
-   * Cursor-based pagination over users, ordered by id ASC.
-   *
-   * - Forward navigation: supply `cursor` (the `nextCursor` from a previous response).
-   * - Backward navigation: supply `prevCursor` (the `prevCursor` from a previous response).
-   * - First page: supply neither.
-   */
-  async getAllCursor(
+  /** Pages that stay correct while people are added. Ordered by id. */
+  async getCursorPage(
     cursor: string | undefined,
     prevCursor: string | undefined,
     limit: number,
-  ): Promise<CursorPaginatedUsersResponseDto> {
-    // Fetch limit + 1 to detect whether another page exists
-    const take = limit + 1;
+  ): Promise<CursorPaginationResult<UserResponseDto>> {
+    const back = !cursor && !!prevCursor;
+    const id = cursor
+      ? { gt: decodeCursor(cursor) }
+      : prevCursor
+        ? { lt: decodeCursor(prevCursor) }
+        : undefined;
 
-    let users: User[];
-
-    if (cursor) {
-      // Forward: start after the given cursor id
-      const afterId = decodeCursor(cursor);
-      users = await this.usersRepository.findAll({
-        where: { id: { gt: afterId } } as any,
-        take,
-        orderBy: { id: 'asc' } as any,
-      });
-    } else if (prevCursor) {
-      // Backward: fetch items before the given cursor id in descending order, then flip
-      const beforeId = decodeCursor(prevCursor);
-      const reversed = await this.usersRepository.findAll({
-        where: { id: { lt: beforeId } } as any,
-        take,
-        orderBy: { id: 'desc' } as any,
-      });
-      users = reversed.reverse();
-    } else {
-      // First page
-      users = await this.usersRepository.findAll({
-        take,
-        orderBy: { id: 'asc' } as any,
-      });
-    }
-
-    const hasExtraItem = users.length > limit;
-    if (hasExtraItem) users.pop();
-
-    const items = plainToInstance(UserResponseDto, users, {
-      excludeExtraneousValues: true,
+    // One more than asked, to know if there is another page
+    const found = await this.prisma.user.findMany({
+      where: { ...existing, id },
+      orderBy: { id: back ? 'desc' : 'asc' },
+      take: limit + 1,
     });
+    const more = found.length > limit;
+    const users = found.slice(0, limit);
+    if (back) users.reverse();
 
-    const nextCursor =
-      items.length > 0 && hasExtraItem
-        ? encodeCursor(items[items.length - 1].id)
-        : null;
-
-    const resolvedPrevCursor =
-      items.length > 0 && (cursor !== undefined || prevCursor !== undefined)
-        ? encodeCursor(items[0].id)
-        : null;
-
+    const first = users[0]?.id;
+    const last = users[users.length - 1]?.id;
     return {
-      items,
+      items: users.map(toUserResponse),
       limit,
-      nextCursor,
-      prevCursor: resolvedPrevCursor,
+      nextCursor: last && (back || more) ? encodeCursor(last) : null,
+      prevCursor:
+        first && (back ? more : !!cursor) ? encodeCursor(first) : null,
     };
   }
 
-  async setRefreshTokenHash(
-    userId: string,
-    refreshTokenHash: string,
-  ): Promise<void> {
-    const hash = await bcrypt.hash(refreshTokenHash, 10);
-    await this.usersRepository.update(userId, {
-      refreshTokenHash: hash,
-    });
+  async update(id: string, dto: UpdateUserDto): Promise<UserResponseDto> {
+    const { role, isActive } = dto;
+    return this.changeSafely(id, { role, isActive });
   }
 
-  async clearRefreshTokenHash(userId: string): Promise<void> {
-    await this.usersRepository.update(userId, { refreshTokenHash: null });
+  /** The row stays, but the person cannot sign in and is in no list. */
+  async remove(id: string): Promise<void> {
+    await this.changeSafely(id, { deletedAt: new Date(), isActive: false });
+  }
+
+  /** Never leaves the system without an admin. */
+  private async changeSafely(id: string, data: Prisma.UserUpdateInput) {
+    return this.prisma.$transaction(async (tx) => {
+      // Admin changes wait for each other, so two cannot remove the last two
+      await tx.$queryRaw`SELECT id FROM users WHERE role = 'ADMIN' ORDER BY id FOR UPDATE`;
+
+      const { count } = await tx.user.updateMany({
+        where: { id, ...existing },
+        data,
+      });
+      if (count === 0) throw new NotFoundException('User not found');
+
+      const admins = await tx.user.count({
+        where: { role: 'ADMIN', isActive: true, ...existing },
+      });
+      if (admins === 0) {
+        throw new ConflictException('There must be at least one admin');
+      }
+
+      const user = await tx.user.findUniqueOrThrow({ where: { id } });
+      if (!user.isActive)
+        await tx.session.deleteMany({ where: { userId: id } });
+      return toUserResponse(user);
+    });
   }
 }

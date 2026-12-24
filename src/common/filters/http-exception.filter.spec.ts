@@ -60,7 +60,7 @@ describe('HttpExceptionFilter', () => {
 
     it('should handle HttpException with object response', () => {
       const exception = new HttpException(
-        { message: 'Custom error', error: 'CUSTOM_ERROR' },
+        { message: 'Custom error', error: 'Bad Request' },
         HttpStatus.BAD_REQUEST,
       );
 
@@ -71,7 +71,7 @@ describe('HttpExceptionFilter', () => {
         expect.objectContaining({
           success: false,
           error: expect.objectContaining({
-            code: 'CUSTOM_ERROR',
+            code: 'BAD_REQUEST',
             message: 'Custom error',
           }),
         }),

@@ -1,168 +1,179 @@
 import {
   BadRequestException,
+  ConflictException,
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
-import { JwtService, JwtSignOptions } from '@nestjs/jwt';
-import * as bcrypt from 'bcrypt';
-import { UsersService } from '../users/users.service';
-import { RegisterDto, AuthResponseDto, LoginDto } from './dto/auth.dto';
-import { JwtPayload } from './interfaces/jwt-payload.interface';
-import { User } from 'generated/prisma/client';
 import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
+import * as bcrypt from 'bcrypt';
+import { createHash, randomBytes, randomUUID } from 'crypto';
+import { Prisma, User } from 'generated/prisma/client';
+import { PrismaService } from '@/database/prisma.service';
+import { ChangePasswordDto, LoginDto, RegisterDto } from './dto/auth.dto';
+import { SignedInUser } from './interfaces/jwt-payload.interface';
 
-type UserWithoutPassword = Omit<User, 'password'>;
+const ROUNDS = 12;
+const DAY = 24 * 60 * 60 * 1000;
+/** Two tabs can refresh at the same moment. That is not a stolen token. */
+const SAME_MOMENT = 10_000;
+// Checked when the account does not exist, so both answers take the same time
+const NO_ACCOUNT = bcrypt.hash(randomUUID(), ROUNDS);
 
-interface TokenPair {
+const sha256 = (text: string) =>
+  createHash('sha256').update(text).digest('hex');
+
+export interface Tokens {
   accessToken: string;
   refreshToken: string;
+  refreshExpiresAt: Date;
 }
 
 @Injectable()
 export class AuthService {
-  private readonly SALT_ROUNDS = 10;
-
   constructor(
-    private readonly usersService: UsersService,
-    private readonly jwtService: JwtService,
-    private readonly configService: ConfigService,
+    private readonly prisma: PrismaService,
+    private readonly jwt: JwtService,
+    private readonly config: ConfigService,
   ) {}
 
-  private generateTokenPair(user: UserWithoutPassword): TokenPair {
-    const payload = {
-      sub: user.id,
-      username: user.username,
-      email: user.email,
-      role: user.role,
-    };
-
-    const accessToken = this.jwtService.sign(payload, {
-      secret: this.configService.get<string>('jwt.secret'),
-      expiresIn:
-        this.configService.get<JwtSignOptions['expiresIn']>('jwt.expiresIn') ??
-        '15m',
-    });
-
-    const refreshToken = this.jwtService.sign(payload, {
-      secret: this.configService.get<string>('jwt.refreshSecret'),
-      expiresIn:
-        this.configService.get<JwtSignOptions['expiresIn']>(
-          'jwt.refreshExpiresIn',
-        ) ?? '7d',
-    });
-
-    return {
-      accessToken,
-      refreshToken,
-    };
-  }
-
-  private generateAuthResponseWithTokens(
-    user: UserWithoutPassword,
-  ): AuthResponseDto & TokenPair {
-    const tokens = this.generateTokenPair(user);
-
-    return {
-      ...tokens,
-      user: {
-        id: user.id,
-        email: user.email,
-        username: user.username,
-        firstName: user.firstName,
-        lastName: user.lastName,
-        role: user.role,
-      },
-    };
-  }
-
-  private excludePassword(user: User): UserWithoutPassword {
-    // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    const { password: _, ...userWithoutPassword } = user;
-    return userWithoutPassword;
-  }
-
-  private async isExitUser(email: string, username: string): Promise<void> {
-    const [byEmail, byUsername] = await Promise.all([
-      this.usersService.getUserByEmail(email),
-      this.usersService.getUserByUsername(username),
-    ]);
-    if (byEmail) throw new BadRequestException('Email is already registered');
-    if (byUsername) throw new BadRequestException('Username is already taken');
-  }
-
-  async login(dto: LoginDto): Promise<AuthResponseDto & TokenPair> {
-    const user = await this.validateCredentials(dto.username, dto.password);
-    const result = this.generateAuthResponseWithTokens(user);
-    await this.usersService.setRefreshTokenHash(user.id, result.refreshToken);
-    return result;
-  }
-
-  async register(dto: RegisterDto): Promise<AuthResponseDto & TokenPair> {
-    await this.isExitUser(dto.email, dto.username);
-
-    const hashedPassword = await bcrypt.hash(dto.password, this.SALT_ROUNDS);
-
-    const user = await this.usersService.createUser({
-      ...dto,
-      password: hashedPassword,
-    });
-
-    const result = this.generateAuthResponseWithTokens(
-      this.excludePassword(user),
-    );
-    await this.usersService.setRefreshTokenHash(user.id, result.refreshToken);
-    return result;
-  }
-
-  async refresh(refreshToken: string): Promise<TokenPair> {
+  async register(dto: RegisterDto): Promise<Tokens & { user: User }> {
+    const { email, username, firstName, lastName } = dto;
+    const password = await bcrypt.hash(dto.password, ROUNDS);
     try {
-      const payload = this.jwtService.verify<JwtPayload>(refreshToken, {
-        secret: this.configService.get<string>('jwt.refreshSecret'),
+      const user = await this.prisma.user.create({
+        data: { email, username, firstName, lastName, password },
       });
-
-      const user = await this.usersService.getFindById(payload.sub);
-
-      if (!user || !user.isActive) {
-        throw new UnauthorizedException('Invalid refresh token');
-      }
-
-      // Verify stored hash matches the incoming token
+      return { user, ...(await this.startSession(user.id)) };
+    } catch (error) {
+      // The database decides, so two people cannot take one name together
       if (
-        !user.refreshTokenHash ||
-        !(await bcrypt.compare(refreshToken, user.refreshTokenHash))
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
       ) {
-        throw new UnauthorizedException('Invalid refresh token');
+        throw new ConflictException(
+          'This email or username is already registered',
+        );
       }
-
-      const tokens = this.generateTokenPair(this.excludePassword(user));
-
-      // Rotate — store hash of new refresh token
-      await this.usersService.setRefreshTokenHash(user.id, tokens.refreshToken);
-
-      return tokens;
-    } catch {
-      throw new UnauthorizedException('Invalid refresh token');
+      throw error;
     }
   }
 
-  async validateCredentials(
-    username: string,
-    password: string,
-  ): Promise<UserWithoutPassword> {
-    const user = await this.usersService.getUserByUsername(username);
-
-    if (!user || !(await bcrypt.compare(password, user.password))) {
-      throw new UnauthorizedException('Invalid credentials');
+  async login(dto: LoginDto): Promise<Tokens & { user: User }> {
+    // A username cannot contain "@", so the two never mix
+    const user = await this.prisma.user.findFirst({
+      where: dto.username.includes('@')
+        ? { email: dto.username }
+        : { username: dto.username },
+    });
+    const right = await bcrypt.compare(
+      dto.password,
+      user?.password ?? (await NO_ACCOUNT),
+    );
+    if (!user || !right || !user.isActive || user.deletedAt) {
+      throw new UnauthorizedException('Wrong username or password');
     }
-
-    if (!user.isActive) {
-      throw new UnauthorizedException('Account is inactive');
-    }
-
-    return this.excludePassword(user);
+    return { user, ...(await this.startSession(user.id)) };
   }
 
-  async logout(userId: string): Promise<void> {
-    await this.usersService.clearRefreshTokenHash(userId);
+  /** Every refresh token works once. */
+  async refresh(token: string): Promise<Tokens> {
+    const invalid = new UnauthorizedException('Please sign in again');
+    const [id, secret] = token.split('.');
+    if (!id || !secret) throw invalid;
+
+    const session = await this.prisma.session.findFirst({
+      where: { id, user: { isActive: true, deletedAt: null } },
+    });
+    if (!session || session.expiresAt < new Date()) throw invalid;
+
+    const hash = sha256(secret);
+    if (hash !== session.tokenHash) {
+      // An old token came back: somebody has a copy, so end the session
+      if (
+        hash === session.previousHash &&
+        Date.now() - session.rotatedAt.getTime() > SAME_MOMENT
+      ) {
+        await this.prisma.session.deleteMany({ where: { id } });
+      }
+      throw invalid;
+    }
+
+    const next = this.newRefreshToken(id);
+    const { count } = await this.prisma.session.updateMany({
+      where: { id, tokenHash: hash },
+      data: {
+        tokenHash: next.hash,
+        previousHash: hash,
+        rotatedAt: new Date(),
+        expiresAt: next.expiresAt,
+      },
+    });
+    if (count === 0) throw invalid;
+    return this.tokens(session.userId, id, next);
+  }
+
+  async logout(token: string | undefined): Promise<void> {
+    const [id, secret] = token?.split('.') ?? [];
+    if (!id || !secret) return;
+    await this.prisma.session.deleteMany({
+      where: { id, tokenHash: sha256(secret) },
+    });
+  }
+
+  /** Signs out every other device. */
+  async changePassword(me: SignedInUser, dto: ChangePasswordDto) {
+    const user = await this.prisma.user.findUniqueOrThrow({
+      where: { id: me.id },
+    });
+    if (!(await bcrypt.compare(dto.currentPassword, user.password))) {
+      throw new BadRequestException('The current password is wrong');
+    }
+    const password = await bcrypt.hash(dto.newPassword, ROUNDS);
+    await this.prisma.$transaction([
+      this.prisma.user.update({ where: { id: me.id }, data: { password } }),
+      this.prisma.session.deleteMany({
+        where: { userId: me.id, id: { not: me.sessionId } },
+      }),
+    ]);
+  }
+
+  private async startSession(userId: string): Promise<Tokens> {
+    const id = randomUUID();
+    const token = this.newRefreshToken(id);
+    await this.prisma.session.deleteMany({
+      where: { userId, expiresAt: { lt: new Date() } },
+    });
+    await this.prisma.session.create({
+      data: {
+        id,
+        userId,
+        tokenHash: token.hash,
+        expiresAt: token.expiresAt,
+      },
+    });
+    return this.tokens(userId, id, token);
+  }
+
+  private newRefreshToken(sessionId: string) {
+    const secret = randomBytes(32).toString('base64url');
+    const days = this.config.getOrThrow<number>('jwt.refreshDays');
+    return {
+      value: `${sessionId}.${secret}`,
+      hash: sha256(secret),
+      expiresAt: new Date(Date.now() + days * DAY),
+    };
+  }
+
+  private tokens(
+    userId: string,
+    sid: string,
+    refresh: { value: string; expiresAt: Date },
+  ): Tokens {
+    return {
+      accessToken: this.jwt.sign({ sub: userId, sid }),
+      refreshToken: refresh.value,
+      refreshExpiresAt: refresh.expiresAt,
+    };
   }
 }

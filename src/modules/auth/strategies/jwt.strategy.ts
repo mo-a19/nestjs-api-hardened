@@ -1,38 +1,34 @@
 import { Injectable, UnauthorizedException } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { PassportStrategy } from '@nestjs/passport';
 import { ExtractJwt, Strategy } from 'passport-jwt';
-import { ConfigService } from '@nestjs/config';
-import { UsersService } from '../../users/users.service';
-import { JwtPayload } from '../interfaces/jwt-payload.interface';
+import { PrismaService } from '@/database/prisma.service';
+import { JwtPayload, SignedInUser } from '../interfaces/jwt-payload.interface';
 
 @Injectable()
 export class JwtStrategy extends PassportStrategy(Strategy) {
   constructor(
-    private readonly configService: ConfigService,
-    private readonly usersService: UsersService,
+    config: ConfigService,
+    private readonly prisma: PrismaService,
   ) {
-    const jwtSecret = configService.get<string>('jwt.secret');
-    if (!jwtSecret) {
-      throw new Error('JWT secret is not defined in configuration');
-    }
     super({
       jwtFromRequest: ExtractJwt.fromAuthHeaderAsBearerToken(),
-      ignoreExpiration: false,
-      secretOrKey: jwtSecret,
+      secretOrKey: config.getOrThrow<string>('jwt.secret'),
+      algorithms: ['HS256'],
     });
   }
 
-  async validate(payload: JwtPayload) {
-    const user = await this.usersService.getFindById(payload.sub);
-
-    if (!user || !user.isActive) {
-      throw new UnauthorizedException();
-    }
-
-    return {
-      id: user.id,
-      email: user.email,
-      role: user.role,
-    };
+  async validate({ sub, sid }: JwtPayload): Promise<SignedInUser> {
+    const session = await this.prisma.session.findFirst({
+      where: {
+        id: sid,
+        userId: sub,
+        expiresAt: { gt: new Date() },
+        user: { isActive: true, deletedAt: null },
+      },
+      select: { id: true, user: { select: { id: true, role: true } } },
+    });
+    if (!session) throw new UnauthorizedException('Please sign in again');
+    return { ...session.user, sessionId: session.id };
   }
 }
